@@ -1245,10 +1245,15 @@ function buildYtDlpArgs(
     return [...audioArgs, ...common];
   }
 
+  // The middle `best[height<=Q]` term covers sites that only offer combined
+  // audio+video files (no audio-only stream for `+bestaudio` to pair with,
+  // e.g. Wikimedia Commons): without it the selector fell straight through
+  // to bare `best` and ignored the requested height. Bare `best` stays as the
+  // last resort for sites that don't report heights at all.
   const formatSelector =
     quality === "best"
       ? "bestvideo+bestaudio/best"
-      : `bestvideo[height<=${quality}]+bestaudio/best`;
+      : `bestvideo[height<=${quality}]+bestaudio/best[height<=${quality}]/best`;
 
   // Quality-preserving: merge the separately-downloaded best video+audio
   // streams into the requested container without transcoding. If the codec
@@ -1875,7 +1880,13 @@ async function handleDownload(
     cleanup();
     return jsonError("Could not read the downloaded file.", 500);
   }
-  const downloadName = sanitizeFilename(files[0]);
+  // The file's own extension isn't reliable: a single-file yt-dlp download
+  // (no merge) keeps the source's extension, e.g. ".webm", even after
+  // fixDurationMetadataIfNeeded has rewritten it into the requested
+  // container. By here the bytes are in `format` (yt-dlp -x --audio-format,
+  // the merge/recode, or the duration-correction remux all target it), the
+  // same thing Content-Type already promises, so name it to match.
+  const downloadName = `${sanitizeFilename(files[0].replace(/\.[^.]*$/, ""))}.${format}`;
   // HTTP header values must be Latin-1 (bytes 0-255). Titles often contain
   // characters outside that range, which would make `new Response(...)`
   // throw. Use an ASCII-only fallback for the plain filename= param;
