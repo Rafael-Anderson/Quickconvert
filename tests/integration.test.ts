@@ -87,6 +87,9 @@ try {
 // doesn't leak into the rest of the suite (see design note above on why
 // this is a shared mutable flag rather than a per-test re-mock).
 let ytDlpBehavior: "unavailable" | "succeed" = "unavailable";
+// Name of the file the fake yt-dlp "produces" (same shared-flag pattern as
+// above; reset by any test that changes it).
+let ytDlpOutputName = "Fake Video Title.bin";
 
 type SpawnCall = { bin: string; args: string[] };
 const spawnCalls: SpawnCall[] = [];
@@ -124,7 +127,7 @@ function fakeSpawn(bin: string, args: string[] = []) {
         if (outputTemplate) {
           const dir = dirname(outputTemplate);
           mkdirSync(dir, { recursive: true });
-          writeFileSync(join(dir, "Fake Video Title.bin"), Buffer.from("fake-ytdlp-output"));
+          writeFileSync(join(dir, ytDlpOutputName), Buffer.from("fake-ytdlp-output"));
         }
       } catch {
         /* if this throws, the test assertion below will surface it */
@@ -430,4 +433,43 @@ describe("format allowlist", () => {
       assert.match(body.error, /disallowed address/i);
     });
   }
+});
+
+// ---- 5. Video quality + output naming --------------------------------------
+
+describe("video quality and output naming", () => {
+  async function postYtDlpSuccess(format: string, quality: string, outputName: string) {
+    ytDlpBehavior = "succeed";
+    ytDlpOutputName = outputName;
+    spawnCalls.length = 0;
+    try {
+      return await POST(postRequest({ url: "https://example.com/some-watch-page", format, quality }, freshIp()));
+    } finally {
+      ytDlpBehavior = "unavailable";
+      ytDlpOutputName = "Fake Video Title.bin";
+    }
+  }
+
+  it("480p selector caps height for combined-only sources before any uncapped fallback", async () => {
+    const res = await postYtDlpSuccess("mp4", "480", "Fake Video Title.mp4");
+    assert.equal(res.status, 200, await res.clone().text());
+    const ytDlp = spawnCalls.find((c) => c.bin.toLowerCase().includes("yt-dlp"));
+    assert.ok(ytDlp, "yt-dlp was not invoked");
+    const selector = ytDlp.args[ytDlp.args.indexOf("-f") + 1];
+    const alternatives = selector.split("/");
+    // A site with only combined audio+video files (e.g. Wikimedia Commons)
+    // can't satisfy `bestvideo+bestaudio`, so the next alternative is what
+    // gets picked: it must still respect the requested height.
+    assert.match(alternatives[0], /^bestvideo\[height<=480\]\+bestaudio$/);
+    assert.equal(alternatives[1], "best[height<=480]", `selector: ${selector}`);
+  });
+
+  it("names an MP4 download .mp4 even when yt-dlp's file kept the source's .webm extension", async () => {
+    const res = await postYtDlpSuccess("mp4", "480", "Bird clip.webm");
+    assert.equal(res.status, 200, await res.clone().text());
+    const disposition = res.headers.get("Content-Disposition") ?? "";
+    assert.match(disposition, /filename="Bird clip\.mp4"/);
+    assert.match(disposition, /filename\*=UTF-8''Bird%20clip\.mp4$/);
+    assert.equal(res.headers.get("Content-Type"), "video/mp4");
+  });
 });
